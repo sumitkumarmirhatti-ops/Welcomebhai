@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#111111">
+<title>Legal Video Viewer</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:#0b0b0b;color:#fff;font-family:Arial,sans-serif;min-height:100%}
+body{display:flex;justify-content:center}
+.app{width:100%;max-width:900px;min-height:100vh;padding:16px}
+h1{font-size:22px;margin:8px 0 14px}
+.sub{color:#aaa;font-size:13px;margin-bottom:14px}
+.row{display:flex;gap:8px}
+input{flex:1;min-width:0;padding:14px;border:1px solid #333;border-radius:12px;background:#171717;color:#fff;font-size:15px;outline:none}
+button{border:0;border-radius:12px;padding:12px 15px;background:#fff;color:#111;font-weight:700;cursor:pointer}
+button.secondary{background:#242424;color:#fff}
+button:active{transform:scale(.98)}
+.player-wrap{margin-top:14px;background:#000;border-radius:16px;overflow:hidden;position:relative;min-height:220px;border:1px solid #222}
+.player{width:100%;aspect-ratio:16/9;background:#000;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+video{width:100%;height:100%;display:block;background:#000}
+iframe{width:100%;height:100%;border:0;background:#000}
+.placeholder{color:#888;text-align:center;padding:30px;font-size:14px}
+#brightnessLayer{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none;z-index:5}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.controls button{flex:1 1 120px}
+.range-box{margin-top:12px;background:#151515;border-radius:12px;padding:10px 12px}
+.range-box label{display:block;font-size:12px;color:#aaa;margin-bottom:6px}
+input[type=range]{width:100%;accent-color:#fff;padding:0}
+.status{margin-top:10px;color:#aaa;font-size:12px;line-height:1.5}
+.note{margin-top:14px;background:#151515;border-radius:12px;padding:12px;color:#aaa;font-size:12px;line-height:1.5}
+a{color:#fff}
+.rotate90 .player{transform:rotate(90deg);width:100%;height:auto}
+.fullscreen .player{aspect-ratio:auto;height:100vh;border-radius:0}
+.fullscreen{position:fixed;inset:0;z-index:9999;background:#000;margin:0;max-width:none;border-radius:0}
+.fullscreen .player-wrap{margin:0;border:0;border-radius:0;height:100vh}
+@media(max-width:600px){
+  .app{padding:12px}
+  h1{font-size:19px}
+  .row{flex-direction:column}
+  .row button{width:100%}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <h1>Legal Video Viewer</h1>
+  <div class="sub">Paste a permitted video/page URL. The tool does not bypass DRM, paywalls, login restrictions, or embedding restrictions.</div>
+
+  <div class="row">
+    <input id="url" type="url" inputmode="url" placeholder="Paste YouTube, Vimeo, MP4, or webpage URL">
+    <button id="loadBtn">Load</button>
+  </div>
+
+  <div class="player-wrap" id="playerWrap">
+    <div class="player" id="player">
+      <div class="placeholder" id="placeholder">Paste a URL above and tap Load.</div>
+      <div id="brightnessLayer"></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="secondary" id="playBtn">▶ Play / Pause</button>
+    <button class="secondary" id="muteBtn">🔇 Mute</button>
+    <button class="secondary" id="fullBtn">⛶ Fullscreen</button>
+    <button class="secondary" id="rotateBtn">↻ Rotate</button>
+    <button class="secondary" id="openBtn">↗ Open Source</button>
+  </div>
+
+  <div class="range-box">
+    <label>Volume</label>
+    <input id="volume" type="range" min="0" max="1" step="0.01" value="1">
+  </div>
+
+  <div class="range-box">
+    <label>Visual brightness (overlay fallback — does not change phone system brightness)</label>
+    <input id="brightness" type="range" min="0" max="0.8" step="0.01" value="0">
+  </div>
+
+  <div class="status" id="status">Ready.</div>
+
+  <div class="note">
+    YouTube and Vimeo use their official embed players when recognized. Other websites are shown only through a normal iframe when the source permits embedding. If the source blocks embedding, use “Open Source”.
+    Direct MP4/WebM/Ogg URLs use the browser's native video player.
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const player = $("player");
+const playerWrap = $("playerWrap");
+const app = $("app");
+const urlInput = $("url");
+const statusEl = $("status");
+const brightnessLayer = $("brightnessLayer");
+
+let currentUrl = "";
+let currentVideo = null;
+let isRotated = false;
+
+function setStatus(msg){ statusEl.textContent = msg; }
+
+function clearPlayer(){
+  player.querySelectorAll("video,iframe").forEach(el => el.remove());
+  currentVideo = null;
+  const ph = $("placeholder");
+  ph.style.display = "block";
+}
+
+function getYouTubeId(url){
+  try{
+    const u = new URL(url);
+    if(u.hostname.includes("youtu.be")) return u.pathname.slice(1).split("/")[0];
+    if(u.hostname.includes("youtube.com")){
+      if(u.pathname === "/watch") return u.searchParams.get("v");
+      if(u.pathname.startsWith("/shorts/")) return u.pathname.split("/")[2];
+      if(u.pathname.startsWith("/embed/")) return u.pathname.split("/")[2];
+    }
+  }catch(e){}
+  return null;
+}
+
+function getVimeoId(url){
+  try{
+    const u = new URL(url);
+    if(!u.hostname.includes("vimeo.com")) return null;
+    const parts = u.pathname.split("/").filter(Boolean);
+    for(let i=parts.length-1;i>=0;i--){
+      if(/^\d+$/.test(parts[i])) return parts[i];
+    }
+  }catch(e){}
+  return null;
+}
+
+function looksLikeDirectVideo(url){
+  try{
+    const p = new URL(url).pathname.toLowerCase();
+    return /\.(mp4|webm|ogg|ogv|m4v)(\?.*)?$/.test(p);
+  }catch(e){ return false; }
+}
+
+function loadUrl(){
+  const raw = urlInput.value.trim();
+  if(!raw){ setStatus("Please paste a URL."); return; }
+
+  let url = raw;
+  if(!/^https?:\/\//i.test(url)) url = "https://" + url;
+
+  try{ new URL(url); }catch(e){
+    setStatus("That does not look like a valid URL.");
+    return;
+  }
+
+  currentUrl = url;
+  clearPlayer();
+  $("placeholder").style.display = "none";
+
+  const yt = getYouTubeId(url);
+  if(yt){
+    const iframe = document.createElement("iframe");
+    iframe.src = "https://www.youtube.com/embed/" + encodeURIComponent(yt) + "?playsinline=1";
+    iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen";
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    player.appendChild(iframe);
+    setStatus("YouTube official embed loaded.");
+    return;
+  }
+
+  const vm = getVimeoId(url);
+  if(vm){
+    const iframe = document.createElement("iframe");
+    iframe.src = "https://player.vimeo.com/video/" + encodeURIComponent(vm);
+    iframe.allow = "autoplay; fullscreen; picture-in-picture";
+    iframe.allowFullscreen = true;
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
+    player.appendChild(iframe);
+    setStatus("Vimeo official embed loaded.");
+    return;
+  }
+
+  if(looksLikeDirectVideo(url)){
+    const video = document.createElement("video");
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.src = url;
+    video.addEventListener("error", () => setStatus("The browser could not play this direct video URL."));
+    video.addEventListener("loadedmetadata", () => setStatus("Direct video loaded in the browser's native player."));
+    player.appendChild(video);
+    currentVideo = video;
+    return;
+  }
+
+  const iframe = document.createElement("iframe");
+  iframe.src = url;
+  iframe.allow = "fullscreen; picture-in-picture; autoplay";
+  iframe.allowFullscreen = true;
+  iframe.referrerPolicy = "strict-origin-when-cross-origin";
+  iframe.onload = () => setStatus("Page loaded in an iframe if the source permits embedding.");
+  iframe.onerror = () => setStatus("This source could not be embedded. Use Open Source.");
+  player.appendChild(iframe);
+  setStatus("Trying normal iframe embedding. No bypass is used.");
+}
+
+$("loadBtn").addEventListener("click", loadUrl);
+urlInput.addEventListener("keydown", e => { if(e.key === "Enter") loadUrl(); });
+
+$("openBtn").addEventListener("click", () => {
+  if(currentUrl) window.open(currentUrl, "_blank", "noopener,noreferrer");
+  else setStatus("Load a URL first.");
+});
+
+$("playBtn").addEventListener("click", () => {
+  if(!currentVideo){ setStatus("Play/Pause control is available for direct videos. Embedded players keep their own controls."); return; }
+  if(currentVideo.paused) currentVideo.play().catch(()=>{});
+  else currentVideo.pause();
+});
+
+$("muteBtn").addEventListener("click", () => {
+  if(!currentVideo){ setStatus("Mute control is available for direct videos. Embedded players keep their own controls."); return; }
+  currentVideo.muted = !currentVideo.muted;
+  $("muteBtn").textContent = currentVideo.muted ? "🔊 Unmute" : "🔇 Mute";
+});
+
+$("volume").addEventListener("input", e => {
+  if(currentVideo) currentVideo.volume = Number(e.target.value);
+});
+
+$("brightness").addEventListener("input", e => {
+  brightnessLayer.style.opacity = Number(e.target.value);
+});
+
+$("rotateBtn").addEventListener("click", () => {
+  isRotated = !isRotated;
+  playerWrap.classList.toggle("rotate90", isRotated);
+  setStatus(isRotated ? "Rotate mode enabled." : "Rotate mode disabled.");
+});
+
+$("fullBtn").addEventListener("click", async () => {
+  try{
+    if(document.fullscreenElement){
+      await document.exitFullscreen();
+      return;
+    }
+    if(playerWrap.requestFullscreen) await playerWrap.requestFullscreen();
+    else if(playerWrap.webkitRequestFullscreen) playerWrap.webkitRequestFullscreen();
+    else setStatus("Fullscreen is not supported by this browser.");
+  }catch(e){ setStatus("Fullscreen permission was not granted by the browser."); }
+});
+
+document.addEventListener("fullscreenchange", () => {
+  app.classList.toggle("fullscreen", !!document.fullscreenElement);
+});
+</script>
+</body>
+</html>
